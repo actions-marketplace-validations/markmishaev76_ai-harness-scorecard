@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 import yaml
 
@@ -93,7 +96,7 @@ def _parse_gitlab_ci(path: Path) -> CIConfig | None:
     return config
 
 
-def _detect_gitlab_schedule(data: dict, config: CIConfig) -> None:
+def _detect_gitlab_schedule(data: dict[str, Any], config: CIConfig) -> None:
     for value in data.values():
         if not isinstance(value, dict):
             continue
@@ -108,7 +111,7 @@ def _detect_gitlab_schedule(data: dict, config: CIConfig) -> None:
                     return
 
 
-def _extract_gitlab_commands(job_data: dict) -> list[str]:
+def _extract_gitlab_commands(job_data: dict[str, Any]) -> list[str]:
     commands: list[str] = []
     for key in ("before_script", "script", "after_script"):
         scripts = job_data.get(key, [])
@@ -125,36 +128,51 @@ def _parse_github_actions(path: Path) -> CIConfig | None:
         return None
 
     config = CIConfig(ci_type="github", raw_content=raw)
+    config.has_schedule = _is_github_scheduled(data)
 
-    on_triggers = data.get("on") or data.get(True, {})
-    if isinstance(on_triggers, dict) and "schedule" in on_triggers:
-        config.has_schedule = True
-
-    jobs = data.get("jobs", {})
-    if not isinstance(jobs, dict):
+    jobs_data = data.get("jobs", {})
+    if not isinstance(jobs_data, dict):
         return config
 
-    for job_name, job_data in jobs.items():
-        if not isinstance(job_data, dict):
-            continue
-
-        commands: list[str] = []
-        for step in job_data.get("steps", []):
-            if isinstance(step, dict) and "run" in step:
-                commands.append(str(step["run"]))
-
-        config.jobs.append(
-            CIJob(
-                name=job_name,
-                commands=commands,
-                allow_failure=bool(job_data.get("continue-on-error", False)),
-            )
-        )
+    for job_name, job_data in jobs_data.items():
+        if isinstance(job_data, dict):
+            config.jobs.append(_create_github_job(job_name, job_data))
 
     return config
 
 
-def _load_yaml(path: Path) -> tuple[str, dict | None]:
+def _is_github_scheduled(data: dict[str, Any]) -> bool:
+    # In some YAML parsers, 'on' is interpreted as True (boolean)
+    on_triggers = data.get("on")
+    if on_triggers is None:
+        on_triggers = data.get(cast("str", True))
+
+    return isinstance(on_triggers, dict) and "schedule" in on_triggers
+
+
+def _create_github_job(name: str, data: dict[str, Any]) -> CIJob:
+    commands: list[str] = []
+
+    job_uses = data.get("uses")
+    if isinstance(job_uses, str):
+        commands.append(f"uses: {job_uses}")
+
+    for step in data.get("steps", []):
+        if not isinstance(step, dict):
+            continue
+        if "run" in step:
+            commands.append(str(step["run"]))
+        if "uses" in step:
+            commands.append(f"uses: {step['uses']}")
+
+    return CIJob(
+        name=name,
+        commands=commands,
+        allow_failure=bool(data.get("continue-on-error", False)),
+    )
+
+
+def _load_yaml(path: Path) -> tuple[str, dict[str, Any] | None]:
     try:
         raw = path.read_text(encoding="utf-8")
         data = yaml.safe_load(raw)

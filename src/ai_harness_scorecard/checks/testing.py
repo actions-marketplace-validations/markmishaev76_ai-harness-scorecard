@@ -5,9 +5,13 @@ Blog principle: 'Measure stability alongside throughput' + 'tests define what co
 
 from __future__ import annotations
 
-from ..models import CheckResult
-from ..repo_context import RepoContext
+from typing import TYPE_CHECKING
+
 from .base import BaseCheck
+
+if TYPE_CHECKING:
+    from ..models import CheckResult
+    from ..repo_context import RepoContext
 
 
 class TestSuiteExistsCheck(BaseCheck):
@@ -43,7 +47,7 @@ class TestSuiteExistsCheck(BaseCheck):
 
         test_in_ci = context.ci_has_command(
             r"cargo\s+(test|nextest)|pytest|jest|mocha|vitest|go\s+test|rspec|"
-            r"gradle\s+test|mvn\s+test|dotnet\s+test"
+            r"gradlew?\s+test|\.\/gradlew\s+test|mvn\s+test|dotnet\s+test"
         )
 
         if has_tests and test_in_ci:
@@ -194,20 +198,42 @@ class PropertyBasedTestingCheck(BaseCheck):
     source = "Blog: catching edge cases in AI-generated code"
 
     def run(self, context: RepoContext) -> CheckResult:
-        dep_files = ["cargo.toml", "pyproject.toml", "package.json", "go.mod"]
+        dep_files = [
+            "cargo.toml",
+            "pyproject.toml",
+            "package.json",
+            "go.mod",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+        ]
         patterns = [
             r"proptest|quickcheck|arbtest",
             r"hypothesis",
             r"fast-check|jsverify",
             r"rapid",
+            r"jqwik",
         ]
         for dep_file in dep_files:
             for pattern in patterns:
                 if context.search_any_file([dep_file, f"*/{dep_file}"], pattern):
                     return self.pass_result(f"Property-based testing library found in {dep_file}")
 
-        test_files = context.find_files("tests/*.rs", "tests/*.py", "test_*.py", "*.test.ts")
-        prop_test_patterns = [r"proptest!", r"@given", r"fc\.(assert|property)", r"rapid\.Check"]
+        test_files = context.find_files(
+            "tests/*.rs",
+            "tests/*.py",
+            "test_*.py",
+            "*.test.ts",
+            "*PropertyTest.java",
+            "*PropertyTest.kt",
+        )
+        prop_test_patterns = [
+            r"proptest!",
+            r"@given",
+            r"fc\.(assert|property)",
+            r"rapid\.Check",
+            r"@Property",
+        ]
         for tf in test_files:
             for pattern in prop_test_patterns:
                 if context.search_file(tf, pattern):
@@ -215,7 +241,7 @@ class PropertyBasedTestingCheck(BaseCheck):
 
         return self.fail_result(
             "No property-based testing found",
-            "Add proptest (Rust), hypothesis (Python), or fast-check (JS/TS) "
+            "Add proptest (Rust), hypothesis (Python), fast-check (JS/TS), or jqwik (Java) "
             "for testing invariants with random structured inputs.",
         )
 
@@ -228,6 +254,15 @@ class FuzzTestingCheck(BaseCheck):
     source = "Blog: 80% problem - catching what AI misses"
 
     def run(self, context: RepoContext) -> CheckResult:
+        dep_files = [
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+        ]
+        for dep_file in dep_files:
+            if context.search_any_file([dep_file, f"*/{dep_file}"], "jazzer-junit"):
+                return self.pass_result(f"Jazzer fuzz testing library found in {dep_file}")
+
         fuzz_dir = context.has_dir("fuzz", "fuzz_targets", "fuzzing")
         if fuzz_dir:
             return self.pass_result(f"Fuzz testing directory found: {fuzz_dir}")
@@ -237,6 +272,8 @@ class FuzzTestingCheck(BaseCheck):
             "fuzz/*.py",
             "fuzz_test.go",
             "*_fuzz_test.go",
+            "*FuzzTest.java",
+            "*FuzzTest.kt",
         )
         if fuzz_file:
             return self.pass_result(f"Fuzz target found: {fuzz_file}")
